@@ -1,14 +1,21 @@
+# Python and environments
 __pycache__/
 .venv/
 .uvpython/
+
+# data, results and model weights
 outputs/
 data_docvqa/
 colab_results/
 *.safetensors
+
+# editor and tool config
 .claude/
-.idea/
-.vscode/
+.idea
+.vscode
 .mcp.json
+
+# shell config files that appear in the folder
 .bash_profile
 .bashrc
 .gitconfig
@@ -17,16 +24,7 @@ colab_results/
 .ripgreprc
 .zprofile
 .zshrc
-EN4554_Assignment.pdf
-.idea
-.vscode
 
-# report drafts and LaTeX sources (kept locally only)
+# assignment brief and local-only report sources
+EN4554_Assignment.pdf
 report/latex/
-report/part1_report.*
-report/part2_writeup.*
-report/md2pdf.py
-scripts/
-part1_vlm_dora/part1_dora_vlm.ipynb
-part2_agent/part2_agent.ipynb
-build_notebooks.py
