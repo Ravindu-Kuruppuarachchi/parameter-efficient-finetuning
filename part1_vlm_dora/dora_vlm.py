@@ -537,3 +537,98 @@ def tower_summary(out_dir, runs=("full", "lora", "dora", "dora_vision", "dora_te
         print(f"{m:<12} ANLS {row['anls']:6.2f}  " + "  ".join(
             f"{t}: dM={row[t]['dM']:.2e} dD={row[t]['dD']:.2e}" for t in ("vision", "connector", "text") if t in row))
     return out
+
+
+# ----------------------------------------------------------------------------
+# Extra numbers quoted in the report (computed from the saved JSON files only)
+# ----------------------------------------------------------------------------
+def _per_question_anls(out_dir, name):
+    ev = json.load(open(os.path.join(out_dir, f"eval_{name}.json")))["predictions"]
+    return [anls(_norm(p["pred"]), [_norm(a) for a in p["answers"]]) for p in ev], [_norm(p["pred"]) for p in ev]
+
+
+def paired_bootstrap(a, b, n_boot=5000, seed=0):
+    """Mean of b - a (in ANLS points) with a 95% percentile CI from paired resampling of questions."""
+    rng, n = random.Random(seed), len(a)
+    d = [100 * (y - x) for x, y in zip(a, b)]
+    means = sorted(sum(d[rng.randrange(n)] for _ in range(n)) / n for _ in range(n_boot))
+    return sum(d) / n, means[int(0.025 * n_boot)], means[int(0.975 * n_boot) - 1]
+
+
+def perm_pvalue(x, y, n_perm=10000, seed=0):
+    """Two-sided permutation p-value for a Pearson r (no scipy needed)."""
+    rng, r0, y = random.Random(seed), abs(_pearson(x, y)), list(y)
+    hits = 0
+    for _ in range(n_perm):
+        rng.shuffle(y)
+        hits += abs(_pearson(x, y)) >= r0
+    return (hits + 1) / (n_perm + 1)
+
+
+def report_extras(out_dir, runs=("lora", "dora", "full", "dora_vision", "dora_text"), w0_norms=None):
+    """Bootstrap CIs, answer agreement, Spearman / leave-layer-0-out / p-values of the final-checkpoint
+    correlations, per-layer correlation over time, training times and (if w0_norms is given) dM relative
+    to the pretrained row norm. w0_norms: {module name: mean row norm of W0}, see w0_row_norms()."""
+    from collections import defaultdict
+    names = [r for r in runs if os.path.exists(os.path.join(out_dir, f"eval_{r}.json"))]
+    sc, pr = {}, {}
+    for n in ["zeroshot", *names]:
+        sc[n], pr[n] = _per_question_anls(out_dir, n)
+
+    print("== paired bootstrap, ANLS difference (5000 resamples, 95% CI) ==")
+    pairs = [("zeroshot", n) for n in names] + [("lora", "dora"), ("dora", "dora_vision"), ("dora", "dora_text")]
+    for a, b in pairs:
+        if a in sc and b in sc:
+            m, lo, hi = paired_bootstrap(sc[a], sc[b])
+            better = sum(y > x for x, y in zip(sc[a], sc[b]))
+            worse = sum(y < x for x, y in zip(sc[a], sc[b]))
+            print(f"  {b:<12} vs {a:<9} {m:+6.2f} [{lo:+6.2f}, {hi:+6.2f}]   better on {better}, worse on {worse}")
+
+    print("\n== identical answers (normalised string) out of", len(pr["zeroshot"]), "==")
+    for a, b in [("dora", "lora"), ("dora", "full"), ("lora", "full")]:
+        if a in pr and b in pr:
+            print(f"  {a} = {b}: {sum(x == y for x, y in zip(pr[a], pr[b]))}")
+
+    print("\n== training time ==")
+    for n in names:
+        s = json.load(open(os.path.join(out_dir, f"stats_{n}.json")))
+        print(f"  {n:<12} {s['seconds']:7.0f} s = {s['seconds'] / 60:5.1f} min")
+
+    for n in ("full", "lora", "dora"):
+        p = os.path.join(out_dir, f"stats_{n}.json")
+        if not os.path.exists(p):
+            continue
+        st = json.load(open(p))["stats"]
+        last = max(r["step"] for r in st)
+        print(f"\n== {n}: across-layer correlation at the final checkpoint (step {last}) ==")
+        print(f"  {'tower/proj':<16}{'n':>4}{'r':>8}{'rho':>8}{'p_perm':>8}{'r_no_L0':>9}{'p_no_L0':>9}")
+        for tower in ("vision", "text"):
+            for proj in ("q_proj", "k_proj", "v_proj", "o_proj"):
+                rows = sorted((r for r in st if r["step"] == last and r["tower"] == tower and r["proj"] == proj),
+                              key=lambda r: r["layer"])
+                x, y = [r["dD"] for r in rows], [r["dM"] for r in rows]
+                x1, y1 = x[1:], y[1:]
+                print(f"  {tower + '/' + proj:<16}{len(x):>4}{_pearson(x, y):>8.2f}{_spearman(x, y):>8.2f}"
+                      f"{perm_pvalue(x, y):>8.3f}{_pearson(x1, y1):>9.2f}{perm_pvalue(x1, y1):>9.3f}")
+        by = defaultdict(list)
+        for r in st:
+            by[r["module"]].append(r)
+        per = [_pearson([r["dD"] for r in v], [r["dM"] for r in v]) for v in by.values()]
+        per = [r for r in per if not math.isnan(r)]
+        print(f"  per-layer r over the {len({r['step'] for r in st})} checkpoints: mean {sum(per) / len(per):.3f}, "
+              f"min {min(per):.3f} ({len(per)} matrices)")
+        if w0_norms:
+            print("  final dM / ||W0 row|| by tower: " + "  ".join(
+                f"{t}: {sum(r['dM'] / w0_norms[r['module']] for r in v) / len(v):.2e}"
+                for t in ("vision", "connector", "text")
+                for v in [[r for r in st if r["step"] == last and r["tower"] == t]] if v))
+
+
+@torch.no_grad()
+def w0_row_norms(cfg):
+    """Mean row norm of every tracked pretrained weight (to put dM of both towers in the same units)."""
+    model, _ = load_model_and_processor(cfg)
+    out = {name: mod.weight.float().norm(dim=1).mean().item()
+           for name, mod in find_targets(model, target_regex(cfg.targets)).items()}
+    del model
+    return out
