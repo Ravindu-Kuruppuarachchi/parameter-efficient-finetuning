@@ -4,12 +4,12 @@
 
 This repo has two small studies of LoRA-style parameter-efficient fine-tuning. Both run inside one free Google Colab session on a T4 GPU.
 
-**Report:** [`report/220343B_Assignment_01.pdf`](report/220343B_Assignment_01.pdf)
+**Report:** [`report/EN4554_Assignment_01 (1).pdf`](<report/EN4554_Assignment_01 (1).pdf>)
 
 | Part | Question | Model | Data |
 |---|---|---|---|
 | **1. DoRA on a vision-language model** | Does DoRA's "learning pattern" claim from NLP also hold for a vision-language model? | SmolVLM-256M-Instruct | DocVQA subset (2,000 train / 300 validation) |
-| **2. Tool-calling agent** | How much does LoRA fine-tuning improve a small LLM's tool calls inside an agent loop? | Qwen2.5-0.5B-Instruct | Template-generated requests (800 train / 100 held-out test) |
+| **2. Tool-calling agent** | How much does LoRA fine-tuning improve a small LLM's tool calls inside an agent loop? | Qwen2.5-0.5B-Instruct | Template-generated requests (710 train / 100 held-out test) |
 
 ---
 
@@ -62,61 +62,46 @@ This repo has two small studies of LoRA-style parameter-efficient fine-tuning. B
 **Tools.** Five tools; the lookup tools return made-up data, so the model cannot answer from memory:
 - `calculator`
 - `convert_units`
-- `get_weather` (made-up data)
-- `get_stock_price` (made-up tickers)
-- `days_between`
+- `get_weather`
+- `get_stock_price` (fictional tickers)
+- `get_events` (a calendar)
 
 **Data.**
-- 800 training and 100 test requests. 20% need no tool, and some need a two-step chain.
-- Train and test use separate phrasing templates.
-- Test dates are written in words (e.g. "March 1, 2024") instead of ISO format.
+- 710 training requests, generated from templates: 610 need a tool, including 90 two-step chains, and 100 need none.
+- 100 test requests: 80 need a tool, including 12 two-step chains, and 20 need none.
+- Train and test use separate phrasing templates. Some test cities, tickers and dates never appear in training.
 
-**Training.** LoRA with r = 16, α = 32 on all linear layers. 2 epochs, fp16. The loss covers only the assistant turns.
+**Training.** LoRA with r = 16, α = 32, dropout 0.05 on all attention and MLP projections (8.8M trainable parameters, 1.75%). 2 epochs, learning rate 2e-4, fp16. The loss covers only the assistant turns. Training takes about 5 minutes.
 
 **Metrics.**
-- **Call validity:** the output parses as a tool call in the expected format.
-- **Call accuracy:** right tool and right arguments.
-- **Abstention:** correctly answers without a tool when none is needed.
+- **Call validity:** the first reply parses as a tool call in the expected format.
+- **Call accuracy:** right tools and right arguments.
+- **Abstention:** makes no tool call when none is needed.
 - **Task success:** the final answer is correct end to end.
 
-A failure analysis sorts errors into categories (missed call, wrong format, wrong tool, wrong argument, incomplete chain, ignored result, unnecessary call). It also compares a stronger prompt alone against LoRA.
+**Results** (same 100 test requests, %).
 
-**Results** (100 test requests).
+| Metric | Base | Base + stronger prompt | LoRA | LoRA + stronger prompt |
+|---|---|---|---|---|
+| Call validity | 45 | 89 | **96** | **96** |
+| Call accuracy | 35 | 48 | **90** | 84 |
+| Abstention | 90 | 35 | **100** | **100** |
+| Task success | 46 | 52 | **88** | 84 |
+| Task success, two-step chains | 0 | 0 | **100** | 58 |
 
-| Metric | Base | Base + stronger prompt | LoRA |
-|---|---|---|---|
-| Call validity | 86.2 | 93.8 | **96.2** |
-| Call accuracy | 52.5 | 56.2 | **93.8** |
-| Abstention | 60.0 | 25.0 | **100.0** |
-| Task success | 54.0 | 49.0 | **93.0** |
-| Task success, two-step tasks | 10.0 | 0.0 | **100.0** |
+- LoRA raises task success from 46% to 88% and solves all 12 two-step chains. The base model solves none.
+- A stronger prompt alone is not enough. It improves the call format, but the model then calls tools when none is needed.
+- Counting any wrong call or wrong answer as a failure, failures drop from 56 to 13. LoRA fixes 50, leaves 6 and introduces 7. The report has the full breakdown.
 
-LoRA fixes 39 of the base model's 46 failures and adds no new ones. The stronger prompt improves the call format but makes the model call tools when none is needed, and it does not teach two-step chains.
-
-**Files** (in `part2_agent/`):
-
-| File | Purpose |
-|---|---|
-| `tools.py` | Tools, their JSON schemas and the dispatcher |
-| `make_data.py` | Dataset generator; `data/` holds the generated files |
-| `agent.py` | Batched agent loop and tool-call parser |
-| `evaluate.py` | Metrics, failure categories, baseline-vs-LoRA comparison |
-| `train.py` | LoRA training with loss on assistant turns only |
-| `run_eval.py` | Runs the test set and saves traces and metrics |
-| `run_colab.ipynb` | Colab runner that pulls the code from this repo |
+**File:** [`part2/part2_tool_calling.ipynb`](part2/part2_tool_calling.ipynb) contains everything: tools, dataset generation, agent loop, metrics, training and failure analysis, with saved outputs.
 
 ---
 
 ## Running
 
-**Colab (T4 GPU):**
-1. Open `part*/run_colab.ipynb` in Colab.
-2. Select a T4 runtime.
-3. Click **Run all**.
+**Part 1 (Colab, T4 GPU):** open `part1_vlm_dora/run_colab.ipynb` in Colab, select a T4 runtime and click **Run all**. The runner clones this repo and writes every result to Google Drive, so a disconnect is not fatal. Training cells skip work that is already finished.
 
-The runner clones this repo and writes every result (metrics JSON, agent traces, adapters, plots) to `MyDrive/EN4554/<part>/`, so a disconnect is not fatal. Training cells skip work that is already finished.
-
-**Pulling results to your machine:** set up an rclone remote named `gdrive` once, then:
+To download the Part 1 results, set up an rclone remote named `gdrive` once, then:
 
 ```bash
 ./sync_results.sh        # metrics, traces, logs, plots -> colab_results/
@@ -125,14 +110,14 @@ The runner clones this repo and writes every result (metrics JSON, agent traces,
 
 The sync only downloads from Drive. It never changes anything on Drive.
 
-**Local CPU check.** The Part 2 scripts also run on CPU. For example, `python part2_agent/run_eval.py --name base --limit 16` evaluates the base model on 16 test requests.
+**Part 2 (any 16 GB GPU, such as a Colab T4):** open `part2/part2_tool_calling.ipynb` and run all cells. Results go to `outputs/`. On Colab, set the `OUT_DIR` environment variable to a Google Drive folder to keep them.
 
 ## Reproducibility
 
 - Seed 42 everywhere.
 - fp16 mixed precision on the GPU (the T4 has no bf16).
 - Dataset subset sizes are fixed and listed above.
-- Each run saves its full configuration next to its results.
+- Each run saves its configuration with its results.
 
 ## References
 
